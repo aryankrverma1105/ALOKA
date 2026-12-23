@@ -1,3 +1,5 @@
+import path from 'node:path';
+import fs from 'node:fs';
 import express from 'express';
 import helmet from 'helmet';
 import cors from 'cors';
@@ -35,9 +37,29 @@ export function createApp() {
   const app = express();
 
   app.set('trust proxy', 1);
-  app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
+  app.use(
+    helmet({
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'self'"],
+          scriptSrc: ["'self'", "'unsafe-inline'"],
+          styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+          fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
+          imgSrc: ["'self'", 'data:', 'blob:', 'https://res.cloudinary.com', 'https://cdn.shopify.com', 'https://*.myshopify.com'],
+          mediaSrc: ["'self'", 'blob:', 'https://res.cloudinary.com'],
+          connectSrc: ["'self'", 'https://*.myshopify.com', 'https://api.cloudinary.com'],
+        },
+      },
+    })
+  );
 
-  const allowedOrigins = env.CORS_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean);
+  const allowedOrigins = Array.from(
+    new Set([
+      ...env.CORS_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean),
+      env.FRONTEND_URL.trim().replace(/\/+$/, ''),
+    ])
+  );
   app.use(
     cors({
       origin: (origin, callback) => {
@@ -83,18 +105,23 @@ export function createApp() {
   app.use('/api/v1/auth/login', authLimiter);
   app.use('/api/v1/auth/register', authLimiter);
 
-  // Friendly root endpoint
-  app.get('/', (_req, res) => {
-    res.status(200).json({
-      success: true,
-      data: {
-        service: 'ALOKA API Server',
-        storefront: env.FRONTEND_URL,
-        health: '/api/v1/health',
-        docs: '/api/v1/openapi.json',
-      },
+  const webDistDir = path.resolve(process.cwd(), '../web/dist');
+  const hasWebDist = fs.existsSync(webDistDir);
+
+  // Friendly root endpoint (only when API runs standalone without built SPA)
+  if (!hasWebDist) {
+    app.get('/', (_req, res) => {
+      res.status(200).json({
+        success: true,
+        data: {
+          service: 'ALOKA API Server',
+          storefront: env.FRONTEND_URL,
+          health: '/api/v1/health',
+          docs: '/api/v1/openapi.json',
+        },
+      });
     });
-  });
+  }
 
   // Health Check
   app.get('/api/v1/health', async (_req, res) => {
@@ -145,6 +172,20 @@ export function createApp() {
   app.use('/api/v1/audit-logs', auditLogsRouter);
   app.use('/api/v1/reports', reportsRouter);
   app.use('/api/v1/cms', cmsRouter);
+
+  // Serve drag-and-drop uploaded images & production React SPA build (single-container Coolify/cloud mode)
+  const uploadsDir = path.resolve(process.cwd(), '../web/public/uploads');
+  if (fs.existsSync(uploadsDir)) {
+    app.use('/uploads', express.static(uploadsDir));
+  }
+
+  if (hasWebDist) {
+    app.use(express.static(webDistDir));
+    app.get('*', (req, res, next) => {
+      if (req.path.startsWith('/api/')) return next();
+      return res.sendFile(path.join(webDistDir, 'index.html'));
+    });
+  }
 
   app.use(notFoundHandler);
   app.use(errorHandler);

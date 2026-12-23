@@ -1,0 +1,15 @@
+node_modules
+.git
+.env
+.env.*
+!.env.example
+dist
+build
+backups
+coverage
+playwright-report
+test-results
+*.log
+*.tsbuildinfo
+apps/web/public/uploads/*
+!apps/web/public/uploads/.gitkeep
