@@ -1,0 +1,1230 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum UserType {
+  ADMIN
+  STAFF
+  CUSTOMER
+}
+
+enum ProductSource {
+  SHOPIFY
+  LOCAL_DRAFT
+}
+
+enum SyncStatus {
+  PENDING
+  SYNCED
+  FAILED
+  STALE
+}
+
+enum WebhookStatus {
+  RECEIVED
+  PROCESSING
+  PROCESSED
+  FAILED
+  IGNORED
+}
+
+enum InventoryItemType {
+  RAW_MATERIAL
+  FINISHED_GOOD
+}
+
+enum InventoryMovementType {
+  OPENING
+  RECEIPT
+  ISSUE
+  RETURN
+  ADJUSTMENT_IN
+  ADJUSTMENT_OUT
+  WASTAGE
+  TRANSFER_OUT
+  TRANSFER_IN
+  PRODUCTION_OUTPUT
+  RESERVATION
+  RESERVATION_RELEASE
+  ORDER_FULFILLMENT
+}
+
+enum ReservationStatus {
+  ACTIVE
+  CONSUMED
+  RELEASED
+}
+
+enum TransferStatus {
+  DRAFT
+  IN_TRANSIT
+  COMPLETED
+  CANCELLED
+}
+
+enum BomStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  ARCHIVED
+}
+
+enum ProductionPlanStatus {
+  DRAFT
+  APPROVED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum WorkOrderStatus {
+  DRAFT
+  PLANNED
+  RELEASED
+  IN_PROGRESS
+  ON_HOLD
+  COMPLETED
+  CANCELLED
+}
+
+enum PriorityLevel {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+}
+
+enum QualityStatus {
+  PENDING
+  PASS
+  FAIL
+  REWORK
+}
+
+enum DemandStatus {
+  OPEN
+  ALLOCATED
+  PARTIALLY_ALLOCATED
+  MANUFACTURING_REQUIRED
+  FULFILLED
+  CANCELLED
+}
+
+enum CmsPageStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+// ============================================================================
+// AUTHENTICATION, RBAC & AUDIT
+// ============================================================================
+
+model User {
+  id                  String    @id @default(uuid()) @db.Uuid
+  email               String    @unique
+  name                String
+  passwordHash        String    @map("password_hash")
+  userType            UserType  @default(CUSTOMER) @map("user_type")
+  isActive            Boolean   @default(true) @map("is_active")
+  mustChangePassword  Boolean   @default(false) @map("must_change_password")
+  lastLoginAt         DateTime? @map("last_login_at")
+  phone               String?
+  shopifyCustomerId   String?   @unique @map("shopify_customer_id")
+  deletedAt           DateTime? @map("deleted_at")
+  createdAt           DateTime  @default(now()) @map("created_at")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
+
+  refreshSessions     RefreshSession[]
+  passwordResetTokens PasswordResetToken[]
+  staffProfile        StaffProfile?
+  auditLogs           AuditLog[]
+  inventoryMovements  InventoryMovement[]
+  workOrdersAssigned  WorkOrder[]          @relation("WorkOrderAssignedTo")
+  workOrdersCreated   WorkOrder[]          @relation("WorkOrderCreatedBy")
+  productionLogs      ProductionLog[]
+  qualityInspections  QualityInspection[]  @relation("Inspector")
+  qualityApprovals    QualityInspection[]  @relation("QualityApprover")
+  bomApprovals        BomVersion[]         @relation("BomApprover")
+  cmsVersions         CmsVersion[]
+
+  @@index([userType, isActive])
+  @@map("users")
+}
+
+model RefreshSession {
+  id                String    @id @default(uuid()) @db.Uuid
+  userId            String    @map("user_id") @db.Uuid
+  tokenHash         String    @unique @map("token_hash")
+  familyId          String    @map("family_id") @db.Uuid
+  userAgent         String?   @map("user_agent")
+  ipAddress         String?   @map("ip_address")
+  expiresAt         DateTime  @map("expires_at")
+  revokedAt         DateTime? @map("revoked_at")
+  replacedByTokenId String?   @map("replaced_by_token_id") @db.Uuid
+  createdAt         DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@index([familyId])
+  @@map("refresh_sessions")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("password_reset_tokens")
+}
+
+model Role {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @unique
+  slug        String   @unique
+  description String?
+  isSystem    Boolean  @default(false) @map("is_system")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  rolePermissions RolePermission[]
+  staffProfiles   StaffProfile[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String   @id @default(uuid()) @db.Uuid
+  code        String   @unique
+  module      String
+  description String?
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  rolePermissions RolePermission[]
+  staffOverrides  StaffPermissionOverride[]
+
+  @@index([module])
+  @@map("permissions")
+}
+
+model RolePermission {
+  id           String   @id @default(uuid()) @db.Uuid
+  roleId       String   @map("role_id") @db.Uuid
+  permissionId String   @map("permission_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model StaffProfile {
+  id           String   @id @default(uuid()) @db.Uuid
+  userId       String   @unique @map("user_id") @db.Uuid
+  employeeCode String   @unique @map("employee_code")
+  department   String?
+  designation  String?
+  roleId       String   @map("role_id") @db.Uuid
+  workCenterId String?  @map("work_center_id") @db.Uuid
+  notes        String?
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  user                User                      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role                Role                      @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  workCenter          WorkCenter?               @relation(fields: [workCenterId], references: [id], onDelete: SetNull)
+  permissionOverrides StaffPermissionOverride[]
+
+  @@index([roleId])
+  @@map("staff_profiles")
+}
+
+model StaffPermissionOverride {
+  id             String   @id @default(uuid()) @db.Uuid
+  staffProfileId String   @map("staff_profile_id") @db.Uuid
+  permissionId   String   @map("permission_id") @db.Uuid
+  allowed        Boolean
+  reason         String?
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  staffProfile StaffProfile @relation(fields: [staffProfileId], references: [id], onDelete: Cascade)
+  permission   Permission   @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([staffProfileId, permissionId])
+  @@map("staff_permission_overrides")
+}
+
+model AuditLog {
+  id          String   @id @default(uuid()) @db.Uuid
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  actorEmail  String?  @map("actor_email")
+  action      String
+  entityType  String   @map("entity_type")
+  entityId    String?  @map("entity_id")
+  changes     Json?
+  ipAddress   String?  @map("ip_address")
+  userAgent   String?  @map("user_agent")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  actor User? @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([actorUserId])
+  @@index([entityType, entityId])
+  @@index([action])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+// ============================================================================
+// PRODUCT CATALOG, LIGHTDIMMER & SHOPIFY MAPPINGS
+// ============================================================================
+
+model Category {
+  id               String    @id @default(uuid()) @db.Uuid
+  code             String    @unique
+  name             String
+  slug             String    @unique
+  description      String?
+  imageUrl         String?   @map("image_url")
+  imagePublicId    String?   @map("image_public_id")
+  sortOrder        Int       @default(0) @map("sort_order")
+  isActive         Boolean   @default(true) @map("is_active")
+  isCoreSixSlot    Boolean   @default(false) @map("is_core_six_slot")
+  seoTitle         String?   @map("seo_title")
+  seoDescription   String?   @map("seo_description")
+  shopifyHandle    String?   @map("shopify_handle")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+
+  products Product[]
+
+  @@index([sortOrder, isActive])
+  @@map("categories")
+}
+
+model Collection {
+  id                  String   @id @default(uuid()) @db.Uuid
+  title               String
+  slug                String   @unique
+  description         String?
+  imageUrl            String?  @map("image_url")
+  imagePublicId       String?  @map("image_public_id")
+  shopifyCollectionId String?  @unique @map("shopify_collection_id")
+  isFeatured          Boolean  @default(false) @map("is_featured")
+  isActive            Boolean  @default(true) @map("is_active")
+  sortOrder           Int      @default(0) @map("sort_order")
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
+
+  products CollectionProduct[]
+
+  @@index([isFeatured, isActive])
+  @@map("collections")
+}
+
+model Product {
+  id                  String        @id @default(uuid()) @db.Uuid
+  title               String
+  slug                String        @unique
+  subtitle            String?
+  description         String?
+  editorialNote       String?       @map("editorial_note")
+  categoryId          String?       @map("category_id") @db.Uuid
+  source              ProductSource @default(LOCAL_DRAFT)
+  designer            String?
+  material            String?
+  dimensions          String?
+  weightGrams         Int?          @map("weight_grams")
+  wattage             Decimal?      @db.Decimal(8, 2)
+  lumens              Int?
+  cctKelvin           Int?          @map("cct_kelvin")
+  cri                 Int?
+  bulbType            String?       @map("bulb_type")
+  ipRating            String?       @map("ip_rating")
+  leadTimeDays        Int           @default(14) @map("lead_time_days")
+  warrantyYears       Int           @default(3) @map("warranty_years")
+  technicalSpecs      Json?         @map("technical_specs")
+  seoTitle            String?       @map("seo_title")
+  seoDescription      String?       @map("seo_description")
+  isPublished         Boolean       @default(true) @map("is_published")
+  isFeatured          Boolean       @default(false) @map("is_featured")
+  tags                String[]      @default([])
+  deletedAt           DateTime?     @map("deleted_at")
+  createdAt           DateTime      @default(now()) @map("created_at")
+  updatedAt           DateTime      @updatedAt @map("updated_at")
+
+  category            Category?              @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  variants            ProductVariant[]
+  images              ProductImage[]
+  dimmer              ProductDimmer?
+  collections         CollectionProduct[]
+  shopifyMapping      ShopifyProductMapping?
+  boms                BillOfMaterial[]
+
+  @@index([categoryId, isPublished])
+  @@index([isFeatured, isPublished])
+  @@map("products")
+}
+
+model ProductVariant {
+  id                  String    @id @default(uuid()) @db.Uuid
+  productId           String    @map("product_id") @db.Uuid
+  sku                 String    @unique
+  title               String
+  finish              String?
+  colorHex            String?   @map("color_hex")
+  pricePaise          Int       @map("price_paise")
+  compareAtPricePaise Int?      @map("compare_at_price_paise")
+  currency            String    @default("INR")
+  availableForSale    Boolean   @default(true) @map("available_for_sale")
+  shopifyInventoryQty Int       @default(0) @map("shopify_inventory_qty")
+  reorderPoint        Int       @default(5) @map("reorder_point")
+  weightGrams         Int?      @map("weight_grams")
+  barcode             String?
+  optionValues        Json?     @map("option_values")
+  isActive            Boolean   @default(true) @map("is_active")
+  createdAt           DateTime  @default(now()) @map("created_at")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
+
+  product              Product                @relation(fields: [productId], references: [id], onDelete: Cascade)
+  shopifyMapping       ShopifyVariantMapping?
+  boms                 BillOfMaterial[]
+  inventoryBalances    InventoryBalance[]
+  inventoryMovements   InventoryMovement[]
+  stockReservations    StockReservation[]
+  productionPlans      ProductionPlan[]
+  workOrders           WorkOrder[]
+  productionBatches    ProductionBatch[]
+  manufacturingDemands ManufacturingDemand[]
+  orderAllocations     OrderAllocation[]
+
+  @@index([productId, isActive])
+  @@map("product_variants")
+}
+
+model ProductImage {
+  id         String   @id @default(uuid()) @db.Uuid
+  productId  String   @map("product_id") @db.Uuid
+  url        String
+  publicId   String?  @map("public_id")
+  mediaType  String   @default("image") @map("media_type")
+  altText    String?  @map("alt_text")
+  focalPoint Json?    @map("focal_point")
+  sortOrder  Int      @default(0) @map("sort_order")
+  isPrimary  Boolean  @default(false) @map("is_primary")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId, sortOrder])
+  @@map("product_images")
+}
+
+model ProductDimmer {
+  id                 String   @id @default(uuid()) @db.Uuid
+  productId          String   @unique @map("product_id") @db.Uuid
+  enabled            Boolean  @default(true)
+  dayImageUrl        String?  @map("day_image_url")
+  dayImagePublicId   String?  @map("day_image_public_id")
+  dayAltText         String?  @map("day_alt_text")
+  dayFocalPoint      Json?    @map("day_focal_point")
+  nightImageUrl      String?  @map("night_image_url")
+  nightImagePublicId String?  @map("night_image_public_id")
+  nightAltText       String?  @map("night_alt_text")
+  nightFocalPoint    Json?    @map("night_focal_point")
+  minVal             Int      @default(100) @map("min_val")
+  maxVal             Int      @default(2000) @map("max_val")
+  initialVal         Int      @default(100) @map("initial_val")
+  step               Int      @default(1)
+  createdAt          DateTime @default(now()) @map("created_at")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@map("product_dimmers")
+}
+
+model CollectionProduct {
+  id           String   @id @default(uuid()) @db.Uuid
+  collectionId String   @map("collection_id") @db.Uuid
+  productId    String   @map("product_id") @db.Uuid
+  sortOrder    Int      @default(0) @map("sort_order")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  collection Collection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+  product    Product    @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([collectionId, productId])
+  @@map("collection_products")
+}
+
+model ShopifyProductMapping {
+  id               String     @id @default(uuid()) @db.Uuid
+  shopifyProductId String     @unique @map("shopify_product_id")
+  shopifyHandle    String?    @map("shopify_handle")
+  localProductId   String     @unique @map("local_product_id") @db.Uuid
+  sku              String?
+  lastSyncedAt     DateTime?  @map("last_synced_at")
+  syncStatus       SyncStatus @default(PENDING) @map("sync_status")
+  syncError        String?    @map("sync_error")
+  rawChecksum      String?    @map("raw_checksum")
+  createdAt        DateTime   @default(now()) @map("created_at")
+  updatedAt        DateTime   @updatedAt @map("updated_at")
+
+  localProduct Product @relation(fields: [localProductId], references: [id], onDelete: Cascade)
+
+  @@index([syncStatus])
+  @@map("shopify_product_mappings")
+}
+
+model ShopifyVariantMapping {
+  id                     String     @id @default(uuid()) @db.Uuid
+  shopifyVariantId       String     @unique @map("shopify_variant_id")
+  shopifyProductId       String     @map("shopify_product_id")
+  shopifyInventoryItemId String?    @map("shopify_inventory_item_id")
+  localVariantId         String     @unique @map("local_variant_id") @db.Uuid
+  sku                    String?
+  lastSyncedAt           DateTime?  @map("last_synced_at")
+  syncStatus             SyncStatus @default(PENDING) @map("sync_status")
+  syncError              String?    @map("sync_error")
+  createdAt              DateTime   @default(now()) @map("created_at")
+  updatedAt              DateTime   @updatedAt @map("updated_at")
+
+  localVariant ProductVariant @relation(fields: [localVariantId], references: [id], onDelete: Cascade)
+
+  @@index([shopifyProductId])
+  @@index([syncStatus])
+  @@map("shopify_variant_mappings")
+}
+
+model ShopifyLocationMapping {
+  id                  String     @id @default(uuid()) @db.Uuid
+  shopifyLocationId   String     @unique @map("shopify_location_id")
+  shopifyLocationName String     @map("shopify_location_name")
+  warehouseId         String     @map("warehouse_id") @db.Uuid
+  isDefault           Boolean    @default(false) @map("is_default")
+  syncEnabled         Boolean    @default(true) @map("sync_enabled")
+  lastReconciledAt    DateTime?  @map("last_reconciled_at")
+  syncStatus          SyncStatus @default(PENDING) @map("sync_status")
+  createdAt           DateTime   @default(now()) @map("created_at")
+  updatedAt           DateTime   @updatedAt @map("updated_at")
+
+  warehouse Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+
+  @@index([warehouseId])
+  @@map("shopify_location_mappings")
+}
+
+model ShopifyWebhookEvent {
+  id           String        @id @default(uuid()) @db.Uuid
+  webhookId    String        @unique @map("webhook_id")
+  topic        String
+  shopDomain   String?       @map("shop_domain")
+  hmacVerified Boolean       @default(false) @map("hmac_verified")
+  status       WebhookStatus @default(RECEIVED)
+  payload      Json
+  errorMessage String?       @map("error_message")
+  attempts     Int           @default(0)
+  processedAt  DateTime?     @map("processed_at")
+  createdAt    DateTime      @default(now()) @map("created_at")
+  updatedAt    DateTime      @updatedAt @map("updated_at")
+
+  @@index([topic, status])
+  @@index([createdAt])
+  @@map("shopify_webhook_events")
+}
+
+model ShopifySyncLog {
+  id             String     @id @default(uuid()) @db.Uuid
+  syncType       String     @map("sync_type")
+  direction      String     @default("INBOUND")
+  status         SyncStatus @default(PENDING)
+  itemsProcessed Int        @default(0) @map("items_processed")
+  itemsFailed    Int        @default(0) @map("items_failed")
+  details        Json?
+  errorMessage   String?    @map("error_message")
+  startedAt      DateTime   @default(now()) @map("started_at")
+  completedAt    DateTime?  @map("completed_at")
+  triggeredById  String?    @map("triggered_by_id") @db.Uuid
+
+  @@index([syncType, startedAt])
+  @@map("shopify_sync_logs")
+}
+
+// ============================================================================
+// MANUFACTURING, BOM, WAREHOUSES, INVENTORY & QUALITY
+// ============================================================================
+
+model UnitOfMeasure {
+  id        String   @id @default(uuid()) @db.Uuid
+  code      String   @unique
+  name      String
+  symbol    String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  rawMaterials RawMaterial[]
+  bomItems     BomItem[]
+
+  @@map("units_of_measure")
+}
+
+model RawMaterialCategory {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @unique
+  slug        String   @unique
+  description String?
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  materials RawMaterial[]
+
+  @@map("raw_material_categories")
+}
+
+model RawMaterial {
+  id                String    @id @default(uuid()) @db.Uuid
+  sku               String    @unique
+  name              String
+  categoryId        String?   @map("category_id") @db.Uuid
+  description       String?
+  unitId            String    @map("unit_id") @db.Uuid
+  unitCostPaise     Int       @map("unit_cost_paise")
+  reorderLevel      Decimal   @default(0) @map("reorder_level") @db.Decimal(14, 4)
+  preferredSupplier String?   @map("preferred_supplier")
+  isActive          Boolean   @default(true) @map("is_active")
+  deletedAt         DateTime? @map("deleted_at")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  category           RawMaterialCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  unit               UnitOfMeasure        @relation(fields: [unitId], references: [id], onDelete: Restrict)
+  bomItems           BomItem[]
+  inventoryBalances  InventoryBalance[]
+  inventoryMovements InventoryMovement[]
+  stockReservations  StockReservation[]
+  workOrderMaterials WorkOrderMaterial[]
+
+  @@index([categoryId, isActive])
+  @@map("raw_materials")
+}
+
+model BillOfMaterial {
+  id          String   @id @default(uuid()) @db.Uuid
+  code        String   @unique
+  name        String
+  productId   String   @map("product_id") @db.Uuid
+  variantId   String?  @map("variant_id") @db.Uuid
+  description String?
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  product  Product         @relation(fields: [productId], references: [id], onDelete: Restrict)
+  variant  ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+  versions BomVersion[]
+  subUsedIn BomItem[]      @relation("SubBom")
+
+  @@index([productId, variantId])
+  @@map("bill_of_materials")
+}
+
+model BomVersion {
+  id               String    @id @default(uuid()) @db.Uuid
+  bomId            String    @map("bom_id") @db.Uuid
+  versionNumber    Int       @map("version_number")
+  label            String
+  status           BomStatus @default(DRAFT)
+  effectiveFrom    DateTime? @map("effective_from")
+  effectiveTo      DateTime? @map("effective_to")
+  yieldQuantity    Decimal   @default(1) @map("yield_quantity") @db.Decimal(14, 4)
+  laborCostPaise   Int       @default(0) @map("labor_cost_paise")
+  overheadPaise    Int       @default(0) @map("overhead_paise")
+  notes            String?
+  approvedByUserId String?   @map("approved_by_user_id") @db.Uuid
+  approvedAt       DateTime? @map("approved_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+
+  bom        BillOfMaterial @relation(fields: [bomId], references: [id], onDelete: Cascade)
+  approvedBy User?          @relation("BomApprover", fields: [approvedByUserId], references: [id], onDelete: SetNull)
+  items      BomItem[]
+  workOrders WorkOrder[]
+
+  @@unique([bomId, versionNumber])
+  @@index([bomId, status])
+  @@map("bom_versions")
+}
+
+model BomItem {
+  id             String   @id @default(uuid()) @db.Uuid
+  bomVersionId   String   @map("bom_version_id") @db.Uuid
+  rawMaterialId  String   @map("raw_material_id") @db.Uuid
+  subBomId       String?  @map("sub_bom_id") @db.Uuid
+  quantity       Decimal  @db.Decimal(14, 4)
+  unitId         String   @map("unit_id") @db.Uuid
+  wastagePercent Decimal  @default(0) @map("wastage_percent") @db.Decimal(5, 2)
+  notes          String?
+  sortOrder      Int      @default(0) @map("sort_order")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  bomVersion  BomVersion      @relation(fields: [bomVersionId], references: [id], onDelete: Cascade)
+  rawMaterial RawMaterial     @relation(fields: [rawMaterialId], references: [id], onDelete: Restrict)
+  subBom      BillOfMaterial? @relation("SubBom", fields: [subBomId], references: [id], onDelete: SetNull)
+  unit        UnitOfMeasure   @relation(fields: [unitId], references: [id], onDelete: Restrict)
+
+  @@index([bomVersionId])
+  @@index([rawMaterialId])
+  @@map("bom_items")
+}
+
+model Warehouse {
+  id          String   @id @default(uuid()) @db.Uuid
+  code        String   @unique
+  name        String
+  city        String?
+  state       String?
+  address     String?
+  isDefault   Boolean  @default(false) @map("is_default")
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  locations               WarehouseLocation[]
+  inventoryBalances       InventoryBalance[]
+  inventoryMovements      InventoryMovement[]
+  stockReservations       StockReservation[]
+  outgoingTransfers       StockTransfer[]          @relation("FromWarehouse")
+  incomingTransfers       StockTransfer[]          @relation("ToWarehouse")
+  shopifyLocationMappings ShopifyLocationMapping[]
+  workOrders              WorkOrder[]
+
+  @@map("warehouses")
+}
+
+model WarehouseLocation {
+  id          String   @id @default(uuid()) @db.Uuid
+  warehouseId String   @map("warehouse_id") @db.Uuid
+  code        String
+  name        String
+  zone        String?
+  binType     String   @default("STORAGE") @map("bin_type")
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  warehouse          Warehouse           @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+  inventoryBalances  InventoryBalance[]
+  inventoryMovements InventoryMovement[]
+
+  @@unique([warehouseId, code])
+  @@map("warehouse_locations")
+}
+
+model InventoryBalance {
+  id            String            @id @default(uuid()) @db.Uuid
+  warehouseId   String            @map("warehouse_id") @db.Uuid
+  locationId    String?           @map("location_id") @db.Uuid
+  itemType      InventoryItemType @map("item_type")
+  rawMaterialId String?           @map("raw_material_id") @db.Uuid
+  variantId     String?           @map("variant_id") @db.Uuid
+  onHandQty     Decimal           @default(0) @map("on_hand_qty") @db.Decimal(14, 4)
+  reservedQty   Decimal           @default(0) @map("reserved_qty") @db.Decimal(14, 4)
+  quarantineQty Decimal           @default(0) @map("quarantine_qty") @db.Decimal(14, 4)
+  updatedAt     DateTime          @updatedAt @map("updated_at")
+
+  warehouse   Warehouse          @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  location    WarehouseLocation? @relation(fields: [locationId], references: [id], onDelete: SetNull)
+  rawMaterial RawMaterial?       @relation(fields: [rawMaterialId], references: [id], onDelete: Restrict)
+  variant     ProductVariant?    @relation(fields: [variantId], references: [id], onDelete: Restrict)
+
+  @@unique([warehouseId, itemType, rawMaterialId, variantId])
+  @@index([rawMaterialId])
+  @@index([variantId])
+  @@map("inventory_balances")
+}
+
+model InventoryMovement {
+  id            String                @id @default(uuid()) @db.Uuid
+  warehouseId   String                @map("warehouse_id") @db.Uuid
+  locationId    String?               @map("location_id") @db.Uuid
+  itemType      InventoryItemType     @map("item_type")
+  rawMaterialId String?               @map("raw_material_id") @db.Uuid
+  variantId     String?               @map("variant_id") @db.Uuid
+  movementType  InventoryMovementType @map("movement_type")
+  quantity      Decimal               @db.Decimal(14, 4)
+  balanceAfter  Decimal               @map("balance_after") @db.Decimal(14, 4)
+  unitCostPaise Int?                  @map("unit_cost_paise")
+  referenceType String?               @map("reference_type")
+  referenceId   String?               @map("reference_id")
+  notes         String?
+  actorUserId   String?               @map("actor_user_id") @db.Uuid
+  createdAt     DateTime              @default(now()) @map("created_at")
+
+  warehouse   Warehouse          @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  location    WarehouseLocation? @relation(fields: [locationId], references: [id], onDelete: SetNull)
+  rawMaterial RawMaterial?       @relation(fields: [rawMaterialId], references: [id], onDelete: Restrict)
+  variant     ProductVariant?    @relation(fields: [variantId], references: [id], onDelete: Restrict)
+  actor       User?              @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([warehouseId, createdAt])
+  @@index([rawMaterialId, createdAt])
+  @@index([variantId, createdAt])
+  @@index([referenceType, referenceId])
+  @@map("inventory_movements")
+}
+
+model StockReservation {
+  id            String            @id @default(uuid()) @db.Uuid
+  warehouseId   String            @map("warehouse_id") @db.Uuid
+  itemType      InventoryItemType @map("item_type")
+  rawMaterialId String?           @map("raw_material_id") @db.Uuid
+  variantId     String?           @map("variant_id") @db.Uuid
+  quantity      Decimal           @db.Decimal(14, 4)
+  status        ReservationStatus @default(ACTIVE)
+  referenceType String            @map("reference_type")
+  referenceId   String            @map("reference_id")
+  createdAt     DateTime          @default(now()) @map("created_at")
+  updatedAt     DateTime          @updatedAt @map("updated_at")
+
+  warehouse   Warehouse       @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  rawMaterial RawMaterial?    @relation(fields: [rawMaterialId], references: [id], onDelete: Restrict)
+  variant     ProductVariant? @relation(fields: [variantId], references: [id], onDelete: Restrict)
+
+  @@index([referenceType, referenceId])
+  @@index([status])
+  @@map("stock_reservations")
+}
+
+model StockTransfer {
+  id              String            @id @default(uuid()) @db.Uuid
+  transferNumber  String            @unique @map("transfer_number")
+  fromWarehouseId String            @map("from_warehouse_id") @db.Uuid
+  toWarehouseId   String            @map("to_warehouse_id") @db.Uuid
+  itemType        InventoryItemType @map("item_type")
+  rawMaterialId   String?           @map("raw_material_id") @db.Uuid
+  variantId       String?           @map("variant_id") @db.Uuid
+  quantity        Decimal           @db.Decimal(14, 4)
+  status          TransferStatus    @default(COMPLETED)
+  notes           String?
+  createdByUserId String?           @map("created_by_user_id") @db.Uuid
+  completedAt     DateTime?         @map("completed_at")
+  createdAt       DateTime          @default(now()) @map("created_at")
+
+  fromWarehouse Warehouse @relation("FromWarehouse", fields: [fromWarehouseId], references: [id], onDelete: Restrict)
+  toWarehouse   Warehouse @relation("ToWarehouse", fields: [toWarehouseId], references: [id], onDelete: Restrict)
+
+  @@index([fromWarehouseId, toWarehouseId])
+  @@map("stock_transfers")
+}
+
+model WorkCenter {
+  id              String   @id @default(uuid()) @db.Uuid
+  code            String   @unique
+  name            String
+  description     String?
+  capacityPerDay  Int      @default(10) @map("capacity_per_day")
+  shiftCalendar   Json?    @map("shift_calendar")
+  isActive        Boolean  @default(true) @map("is_active")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  staffProfiles StaffProfile[]
+  workOrders    WorkOrder[]
+  operations    ProductionOperation[]
+
+  @@map("work_centers")
+}
+
+model ProductionPlan {
+  id              String               @id @default(uuid()) @db.Uuid
+  planNumber      String               @unique @map("plan_number")
+  title           String
+  variantId       String               @map("variant_id") @db.Uuid
+  targetQuantity  Int                  @map("target_quantity")
+  plannedStart    DateTime             @map("planned_start")
+  plannedEnd      DateTime             @map("planned_end")
+  priority        PriorityLevel        @default(NORMAL)
+  status          ProductionPlanStatus @default(DRAFT)
+  materialReady   Boolean              @default(false) @map("material_ready")
+  shortageSummary Json?                @map("shortage_summary")
+  notes           String?
+  createdAt       DateTime             @default(now()) @map("created_at")
+  updatedAt       DateTime             @updatedAt @map("updated_at")
+
+  variant    ProductVariant @relation(fields: [variantId], references: [id], onDelete: Restrict)
+  workOrders WorkOrder[]
+
+  @@index([status, plannedStart])
+  @@map("production_plans")
+}
+
+model WorkOrder {
+  id                 String          @id @default(uuid()) @db.Uuid
+  workOrderNumber    String          @unique @map("work_order_number")
+  productionPlanId   String?         @map("production_plan_id") @db.Uuid
+  variantId          String          @map("variant_id") @db.Uuid
+  bomVersionId       String          @map("bom_version_id") @db.Uuid
+  warehouseId        String          @map("warehouse_id") @db.Uuid
+  workCenterId       String?         @map("work_center_id") @db.Uuid
+  assignedToUserId   String?         @map("assigned_to_user_id") @db.Uuid
+  createdByUserId    String?         @map("created_by_user_id") @db.Uuid
+  plannedQuantity    Int             @map("planned_quantity")
+  authorizedQuantity Int             @map("authorized_quantity")
+  completedQuantity  Int             @default(0) @map("completed_quantity")
+  rejectedQuantity   Int             @default(0) @map("rejected_quantity")
+  priority           PriorityLevel   @default(NORMAL)
+  status             WorkOrderStatus @default(DRAFT)
+  plannedStart       DateTime        @map("planned_start")
+  plannedEnd         DateTime        @map("planned_end")
+  actualStart        DateTime?       @map("actual_start")
+  actualEnd          DateTime?       @map("actual_end")
+  notes              String?
+  wipValuePaise      Int             @default(0) @map("wip_value_paise")
+  createdAt          DateTime        @default(now()) @map("created_at")
+  updatedAt          DateTime        @updatedAt @map("updated_at")
+
+  productionPlan ProductionPlan?       @relation(fields: [productionPlanId], references: [id], onDelete: SetNull)
+  variant        ProductVariant        @relation(fields: [variantId], references: [id], onDelete: Restrict)
+  bomVersion     BomVersion            @relation(fields: [bomVersionId], references: [id], onDelete: Restrict)
+  warehouse      Warehouse             @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  workCenter     WorkCenter?           @relation(fields: [workCenterId], references: [id], onDelete: SetNull)
+  assignedTo     User?                 @relation("WorkOrderAssignedTo", fields: [assignedToUserId], references: [id], onDelete: SetNull)
+  createdBy      User?                 @relation("WorkOrderCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  materials      WorkOrderMaterial[]
+  operations     ProductionOperation[]
+  logs           ProductionLog[]
+  batches        ProductionBatch[]
+
+  @@index([status, plannedStart])
+  @@index([workCenterId, plannedStart])
+  @@index([assignedToUserId])
+  @@map("work_orders")
+}
+
+model WorkOrderMaterial {
+  id            String   @id @default(uuid()) @db.Uuid
+  workOrderId   String   @map("work_order_id") @db.Uuid
+  rawMaterialId String   @map("raw_material_id") @db.Uuid
+  requiredQty   Decimal  @map("required_qty") @db.Decimal(14, 4)
+  issuedQty     Decimal  @default(0) @map("issued_qty") @db.Decimal(14, 4)
+  consumedQty   Decimal  @default(0) @map("consumed_qty") @db.Decimal(14, 4)
+  wastageQty    Decimal  @default(0) @map("wastage_qty") @db.Decimal(14, 4)
+  unitCostPaise Int      @map("unit_cost_paise")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  workOrder   WorkOrder   @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+  rawMaterial RawMaterial @relation(fields: [rawMaterialId], references: [id], onDelete: Restrict)
+
+  @@unique([workOrderId, rawMaterialId])
+  @@map("work_order_materials")
+}
+
+model ProductionOperation {
+  id           String    @id @default(uuid()) @db.Uuid
+  workOrderId  String    @map("work_order_id") @db.Uuid
+  workCenterId String?   @map("work_center_id") @db.Uuid
+  sequence     Int
+  name         String
+  status       String    @default("PENDING")
+  startedAt    DateTime? @map("started_at")
+  completedAt  DateTime? @map("completed_at")
+  notes        String?
+  createdAt    DateTime  @default(now()) @map("created_at")
+
+  workOrder  WorkOrder   @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+  workCenter WorkCenter? @relation(fields: [workCenterId], references: [id], onDelete: SetNull)
+
+  @@index([workOrderId, sequence])
+  @@map("production_operations")
+}
+
+model ProductionLog {
+  id           String   @id @default(uuid()) @db.Uuid
+  workOrderId  String   @map("work_order_id") @db.Uuid
+  eventType    String   @map("event_type")
+  quantity     Decimal? @db.Decimal(14, 4)
+  details      Json?
+  notes        String?
+  actorUserId  String?  @map("actor_user_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  workOrder WorkOrder @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+  actor     User?     @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([workOrderId, createdAt])
+  @@map("production_logs")
+}
+
+model ProductionBatch {
+  id                String        @id @default(uuid()) @db.Uuid
+  batchCode         String        @unique @map("batch_code")
+  workOrderId       String        @map("work_order_id") @db.Uuid
+  variantId         String        @map("variant_id") @db.Uuid
+  producedQuantity  Int           @map("produced_quantity")
+  approvedQuantity  Int           @default(0) @map("approved_quantity")
+  rejectedQuantity  Int           @default(0) @map("rejected_quantity")
+  qualityStatus     QualityStatus @default(PENDING) @map("quality_status")
+  releasedToStock   Boolean       @default(false) @map("released_to_stock")
+  releasedAt        DateTime?     @map("released_at")
+  createdAt         DateTime      @default(now()) @map("created_at")
+  updatedAt         DateTime      @updatedAt @map("updated_at")
+
+  workOrder   WorkOrder           @relation(fields: [workOrderId], references: [id], onDelete: Restrict)
+  variant     ProductVariant      @relation(fields: [variantId], references: [id], onDelete: Restrict)
+  inspections QualityInspection[]
+
+  @@index([qualityStatus, releasedToStock])
+  @@map("production_batches")
+}
+
+model QualityInspection {
+  id               String        @id @default(uuid()) @db.Uuid
+  inspectionNumber String        @unique @map("inspection_number")
+  batchId          String        @map("batch_id") @db.Uuid
+  inspectorUserId  String?       @map("inspector_user_id") @db.Uuid
+  approverUserId   String?       @map("approver_user_id") @db.Uuid
+  status           QualityStatus @default(PENDING)
+  passedQuantity   Int           @default(0) @map("passed_quantity")
+  failedQuantity   Int           @default(0) @map("failed_quantity")
+  reworkQuantity   Int           @default(0) @map("rework_quantity")
+  notes            String?
+  inspectedAt      DateTime?     @map("inspected_at")
+  approvedAt       DateTime?     @map("approved_at")
+  createdAt        DateTime      @default(now()) @map("created_at")
+  updatedAt        DateTime      @updatedAt @map("updated_at")
+
+  batch          ProductionBatch        @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  inspector      User?                  @relation("Inspector", fields: [inspectorUserId], references: [id], onDelete: SetNull)
+  approver       User?                  @relation("QualityApprover", fields: [approverUserId], references: [id], onDelete: SetNull)
+  checklistItems QualityChecklistItem[]
+  defects        QualityDefect[]
+
+  @@index([batchId, status])
+  @@map("quality_inspections")
+}
+
+model QualityChecklistItem {
+  id           String   @id @default(uuid()) @db.Uuid
+  inspectionId String   @map("inspection_id") @db.Uuid
+  criterion    String
+  category     String   @default("SAFETY")
+  result       String   @default("PENDING")
+  measuredVal  String?  @map("measured_val")
+  notes        String?
+  sortOrder    Int      @default(0) @map("sort_order")
+
+  inspection QualityInspection @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
+
+  @@index([inspectionId])
+  @@map("quality_checklist_items")
+}
+
+model QualityDefect {
+  id           String   @id @default(uuid()) @db.Uuid
+  inspectionId String   @map("inspection_id") @db.Uuid
+  defectCode   String   @map("defect_code")
+  severity     String   @default("MEDIUM")
+  quantity     Int      @default(1)
+  description  String
+  reworkAction String?  @map("rework_action")
+  resolved     Boolean  @default(false)
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  inspection QualityInspection @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
+
+  @@index([inspectionId])
+  @@map("quality_defects")
+}
+
+// ============================================================================
+// COMMERCE INTEGRATION (SHOPIFY ORDERS -> ERP DEMAND)
+// ============================================================================
+
+model ShopifyOrderMapping {
+  id                String    @id @default(uuid()) @db.Uuid
+  shopifyOrderId    String    @unique @map("shopify_order_id")
+  orderNumber       String    @map("order_number")
+  customerEmail     String?   @map("customer_email")
+  customerName      String?   @map("customer_name")
+  financialStatus   String    @map("financial_status")
+  fulfillmentStatus String    @default("UNFULFILLED") @map("fulfillment_status")
+  totalPricePaise   Int       @map("total_price_paise")
+  currency          String    @default("INR")
+  lineItems         Json      @map("line_items")
+  shippingAddress   Json?     @map("shipping_address")
+  cancelledAt       DateTime? @map("cancelled_at")
+  orderCreatedAt    DateTime  @map("order_created_at")
+  syncedAt          DateTime  @default(now()) @map("synced_at")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  demands     ManufacturingDemand[]
+  allocations OrderAllocation[]
+
+  @@index([financialStatus, fulfillmentStatus])
+  @@index([orderCreatedAt])
+  @@map("shopify_order_mappings")
+}
+
+model ManufacturingDemand {
+  id                   String       @id @default(uuid()) @db.Uuid
+  shopifyOrderMapId    String?      @map("shopify_order_map_id") @db.Uuid
+  shopifyLineItemId    String?      @map("shopify_line_item_id")
+  variantId            String       @map("variant_id") @db.Uuid
+  requestedQty         Int          @map("requested_qty")
+  allocatedQty         Int          @default(0) @map("allocated_qty")
+  shortageQty          Int          @default(0) @map("shortage_qty")
+  status               DemandStatus @default(OPEN)
+  notes                String?
+  createdAt            DateTime     @default(now()) @map("created_at")
+  updatedAt            DateTime     @updatedAt @map("updated_at")
+
+  orderMapping ShopifyOrderMapping? @relation(fields: [shopifyOrderMapId], references: [id], onDelete: Cascade)
+  variant      ProductVariant       @relation(fields: [variantId], references: [id], onDelete: Restrict)
+
+  @@unique([shopifyOrderMapId, shopifyLineItemId])
+  @@index([status])
+  @@map("manufacturing_demands")
+}
+
+model OrderAllocation {
+  id                String            @id @default(uuid()) @db.Uuid
+  shopifyOrderMapId String            @map("shopify_order_map_id") @db.Uuid
+  variantId         String            @map("variant_id") @db.Uuid
+  quantity          Int
+  status            ReservationStatus @default(ACTIVE)
+  createdAt         DateTime          @default(now()) @map("created_at")
+  updatedAt         DateTime          @updatedAt @map("updated_at")
+
+  orderMapping ShopifyOrderMapping @relation(fields: [shopifyOrderMapId], references: [id], onDelete: Cascade)
+  variant      ProductVariant      @relation(fields: [variantId], references: [id], onDelete: Restrict)
+
+  @@index([shopifyOrderMapId])
+  @@map("order_allocations")
+}
+
+// ============================================================================
+// CMS & SETTINGS
+// ============================================================================
+
+model CmsPage {
+  id             String        @id @default(uuid()) @db.Uuid
+  slug           String        @unique
+  title          String
+  summary        String?
+  status         CmsPageStatus @default(PUBLISHED)
+  seoTitle       String?       @map("seo_title")
+  seoDescription String?       @map("seo_description")
+  publishedAt    DateTime?     @map("published_at")
+  createdAt      DateTime      @default(now()) @map("created_at")
+  updatedAt      DateTime      @updatedAt @map("updated_at")
+
+  sections CmsSection[]
+  versions CmsVersion[]
+
+  @@map("cms_pages")
+}
+
+model CmsSection {
+  id         String   @id @default(uuid()) @db.Uuid
+  pageId     String   @map("page_id") @db.Uuid
+  sectionKey String   @map("section_key")
+  heading    String?
+  subheading String?
+  body       Json?
+  mediaUrl   String?  @map("media_url")
+  sortOrder  Int      @default(0) @map("sort_order")
+  isVisible  Boolean  @default(true) @map("is_visible")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  page CmsPage @relation(fields: [pageId], references: [id], onDelete: Cascade)
+
+  @@unique([pageId, sectionKey])
+  @@map("cms_sections")
+}
+
+model CmsVersion {
+  id        String   @id @default(uuid()) @db.Uuid
+  pageId    String   @map("page_id") @db.Uuid
+  version   Int
+  snapshot  Json
+  editedBy  String?  @map("edited_by") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at")
+
+  page   CmsPage @relation(fields: [pageId], references: [id], onDelete: Cascade)
+  editor User?   @relation(fields: [editedBy], references: [id], onDelete: SetNull)
+
+  @@unique([pageId, version])
+  @@map("cms_versions")
+}
+
+model NavigationItem {
+  id        String   @id @default(uuid()) @db.Uuid
+  location  String   @default("HEADER")
+  label     String
+  href      String
+  sortOrder Int      @default(0) @map("sort_order")
+  isVisible Boolean  @default(true) @map("is_visible")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([location, sortOrder])
+  @@map("navigation_items")
+}
+
+model SiteSetting {
+  id          String   @id @default(uuid()) @db.Uuid
+  key         String   @unique
+  value       Json
+  group       String   @default("GENERAL")
+  description String?
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@index([group])
+  @@map("site_settings")
+}
+
+model Testimonial {
+  id         String   @id @default(uuid()) @db.Uuid
+  authorName String   @map("author_name")
+  authorRole String?  @map("author_role")
+  city       String?
+  quote      String
+  rating     Int      @default(5)
+  isFeatured Boolean  @default(true) @map("is_featured")
+  sortOrder  Int      @default(0) @map("sort_order")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@map("testimonials")
+}
+
+model Banner {
+  id        String   @id @default(uuid()) @db.Uuid
+  title     String
+  subtitle  String?
+  ctaLabel  String?  @map("cta_label")
+  ctaHref   String?  @map("cta_href")
+  imageUrl  String?  @map("image_url")
+  placement String   @default("HOME_SECONDARY")
+  isActive  Boolean  @default(true) @map("is_active")
+  sortOrder Int      @default(0) @map("sort_order")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("banners")
+}

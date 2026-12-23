@@ -1,0 +1,43 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Build artifacts
+dist/
+build/
+*.tsbuildinfo
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+pids/
+*.pid
+
+# Testing & coverage
+coverage/
+playwright-report/
+test-results/
+
+# Local DB backups
+backups/
+*.sql.gz
+*.dump
+
+# Local uploaded images (use Cloudinary in production)
+apps/web/public/uploads/*
+!apps/web/public/uploads/.gitkeep
+
+# OS & editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

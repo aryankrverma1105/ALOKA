@@ -1,0 +1,36 @@
+{
+  "name": "aloka-platform",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ALOKA — Complete E-Commerce, Shopify Headless Commerce & Manufacturing ERP Platform",
+  "workspaces": [
+    "packages/shared",
+    "apps/api",
+    "apps/web"
+  ],
+  "scripts": {
+    "dev": "concurrently -n api,web -c amber,cyan \"npm run dev --workspace=@aloka/api\" \"npm run dev --workspace=@aloka/web\"",
+    "dev:api": "npm run dev --workspace=@aloka/api",
+    "dev:web": "npm run dev --workspace=@aloka/web",
+    "build": "npm run build --workspace=@aloka/shared && npm run build --workspace=@aloka/api && npm run build --workspace=@aloka/web",
+    "build:shared": "npm run build --workspace=@aloka/shared",
+    "build:api": "npm run build --workspace=@aloka/api",
+    "build:web": "npm run build --workspace=@aloka/web",
+    "typecheck": "npm run typecheck --workspace=@aloka/shared && npm run typecheck --workspace=@aloka/api && npm run typecheck --workspace=@aloka/web",
+    "test": "npm run test --workspace=@aloka/api && npm run test --workspace=@aloka/web",
+    "test:api": "npm run test --workspace=@aloka/api",
+    "test:web": "npm run test --workspace=@aloka/web",
+    "db:generate": "npm run db:generate --workspace=@aloka/api",
+    "db:migrate": "npm run db:migrate --workspace=@aloka/api",
+    "db:migrate:deploy": "npm run db:migrate:deploy --workspace=@aloka/api",
+    "db:seed": "npm run db:seed --workspace=@aloka/api",
+    "db:studio": "npm run db:studio --workspace=@aloka/api",
+    "db:validate": "npm run db:validate --workspace=@aloka/api"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
